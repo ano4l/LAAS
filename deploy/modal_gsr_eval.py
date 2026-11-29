@@ -1,10 +1,12 @@
 """Operator-only evaluation against SoccerNet Game State Reconstruction (SN-GSR-2025). Never deployed.
 
     python -m modal run deploy/modal_gsr_eval.py --out-dir <folder> [--count 10] [--sequences SNGS-116,SNGS-117] [--rescore-only]
-                                                   [--label yolo11x --person yolo11x]
+                                                   [--label yolo11x --person yolo11x] [--ball yolov8m]
 
 `--person` chooses the detector for people: `off` (the football weights, as first evaluated), `yolov8m` or
 `yolo11x` (a general person detector; the football weights then supply only the ball and the roles).
+`--ball` names a ball-only detector trained by `deploy/modal_ball_train.py` (for example `yolov8m`), read from
+the volume and used in place of the football weights' ball class; `off` leaves the ball as it was.
 `--label` keeps a run's outputs and report apart on the volume, so an earlier run is not overwritten.
 
 Runs as its own short-lived app with its own volume (`laas-eval`); the analysis worker and the
@@ -211,13 +213,14 @@ def _score(sequence, label=""):
                          calibration_summary=((manifest.get("detection_summary") or {}).get("pitch_calibration") or {}).get("summary"),
                          linking=(manifest.get("detection_summary") or {}).get("track_linking"),
                          person_model=(manifest.get("detection_summary") or {}).get("person_model"),
+                         ball_model=(manifest.get("detection_summary") or {}).get("ball_model_sha256"),
                          processing_seconds=(manifest.get("detection_summary") or {}).get("processing_seconds"))
     (target / _named("report.json", label)).write_text(json.dumps(report), encoding="utf-8")
     return report
 
 
 @app.function(image=gpu_image, gpu=["L4", "T4"], cpu=2, memory=12288, volumes={"/eval": volume}, max_containers=2, timeout=2400, retries=0)
-def analyse(sequence: str, label: str = "", person: str = "off"):
+def analyse(sequence: str, label: str = "", person: str = "off", ball: str = "off"):
     import json
     import shutil
     import torch
@@ -229,6 +232,11 @@ def analyse(sequence: str, label: str = "", person: str = "off"):
     volume.reload()
     target = DATA / sequence
     os.environ["YOLO_PERSON_MODEL_PATH"] = PERSON_MODELS[person]
+    if ball != "off":
+        trained = Path(f"/eval/ball-train/runs/{ball}/best.pt")
+        if not trained.is_file():
+            raise FileNotFoundError(f"No trained ball detector named {ball} on the volume")
+        os.environ["YOLO_BALL_MODEL_PATH"] = str(trained)
     outputs = target / _named("outputs", label)
     shutil.rmtree(outputs, ignore_errors=True)
     result = run_real_analysis(target / "source.mp4", outputs, lambda stage, fraction: None)
@@ -305,7 +313,7 @@ def line_study(sequence: str):
 
 
 @app.local_entrypoint()
-def main(out_dir: str, count: int = 10, sequences: str = "", rescore_only: bool = False, lines_only: bool = False, label: str = "", person: str = "off"):
+def main(out_dir: str, count: int = 10, sequences: str = "", rescore_only: bool = False, lines_only: bool = False, label: str = "", person: str = "off", ball: str = "off"):
     import io
     import json
     import zipfile
@@ -334,7 +342,7 @@ def main(out_dir: str, count: int = 10, sequences: str = "", rescore_only: bool 
     else:
         for stored in fetch.map(chosen, return_exceptions=True):
             print("fetched", stored, flush=True)
-        reports = list(analyse.map(chosen, kwargs=dict(label=label, person=person), return_exceptions=True))
+        reports = list(analyse.map(chosen, kwargs=dict(label=label, person=person, ball=ball), return_exceptions=True))
     for sequence, report in zip(chosen, reports):
         if isinstance(report, Exception):
             print(sequence, "failed", type(report).__name__, report, flush=True)

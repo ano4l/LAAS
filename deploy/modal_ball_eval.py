@@ -29,6 +29,9 @@ DETECTORS = {
     "coco-yolov8m": ("yolov8m.pt", (1280,), (960,)),         # shipped already as the secondary ball model
     "coco-yolo11x": ("yolo11x.pt", (1280, 1920), (960, 1280)),
 }
+# Ball-only detectors trained by deploy/modal_ball_train.py, read from the volume when they are there.
+TRAINED = {"ball-yolov8m": "yolov8m", "ball-yolov8m-p2": "yolov8m-p2"}
+TRAINED_SIZES = (1280, 1920)
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
@@ -68,10 +71,14 @@ def detect(sequence: str, every: int = 5, label: str = "yolov8m-kits"):
             if row.get("object_type") in BALLS and row["frame_idx"] % every == 0:
                 stored.setdefault(row["frame_idx"], []).append([*[round(v, 1) for v in row["bbox"]], row["confidence"], bool(row.get("ball_selected")), row.get("model_role")])
 
-    models = {name: YOLO(f"/models/{spec[0]}") for name, spec in DETECTORS.items()}
+    detectors = {name: (f"/models/{spec[0]}", *spec[1:]) for name, spec in DETECTORS.items()}
+    for name, variant in TRAINED.items():
+        if (trained := Path(f"/eval/ball-train/runs/{variant}/best.pt")).is_file():
+            detectors[name] = (str(trained), TRAINED_SIZES, ())
+    models = {name: YOLO(spec[0]) for name, spec in detectors.items()}
     ids = {name: [k for k, v in model.names.items() if str(v).lower() in BALLS] for name, model in models.items()}
-    runs = {**{f"{name}@{size}": {} for name, spec in DETECTORS.items() for size in spec[1]},
-            **{f"{name}-tiles@{size}": {} for name, spec in DETECTORS.items() for size in spec[2]}}
+    runs = {**{f"{name}@{size}": {} for name, spec in detectors.items() for size in spec[1]},
+            **{f"{name}-tiles@{size}": {} for name, spec in detectors.items() for size in spec[2]}}
     seconds = dict.fromkeys(runs, 0.)
     frames = []
     capture = cv2.VideoCapture(str(target / "source.mp4"))
@@ -89,7 +96,7 @@ def detect(sequence: str, every: int = 5, label: str = "yolov8m-kits"):
             break
         if index % every == 0:
             frames.append(index)
-            for name, (_, sizes, tile_sizes) in DETECTORS.items():
+            for name, (_, sizes, tile_sizes) in detectors.items():
                 model = models[name]
                 for size in sizes:
                     started = time.perf_counter()
