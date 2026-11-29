@@ -40,10 +40,15 @@ def box_iou(a, b):
 
 
 def merge_ball_candidates(rows, iou_threshold=0.5):
+    """The most confident of each group of overlapping boxes. When another detector found the same box,
+    the kept row says so in `also_detected_by` ({model_role: confidence}): agreement is evidence the path can use."""
     kept = []
     for row in sorted(rows, key=lambda r: r["confidence"], reverse=True):
-        if not any(box_iou(row["bbox"], prior["bbox"]) >= iou_threshold for prior in kept):
+        prior = next((prior for prior in kept if box_iou(row["bbox"], prior["bbox"]) >= iou_threshold), None)
+        if prior is None:
             kept.append(row)
+        elif row.get("model_role") and row["model_role"] != prior.get("model_role"):
+            prior.setdefault("also_detected_by", {}).setdefault(row["model_role"], row["confidence"])
     return kept
 
 

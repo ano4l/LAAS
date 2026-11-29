@@ -34,6 +34,13 @@ def test_tiles_cover_edges_and_nms_keeps_distinct_balls():
             dict(bbox=[11, 10, 21, 20], confidence=0.8),
             dict(bbox=[30, 30, 40, 40], confidence=0.7)]
     assert merge_ball_candidates(rows) == [rows[0], rows[2]]
+    assert "also_detected_by" not in rows[0]
+    # The kept box says which other detector found the same thing.
+    rows = [dict(bbox=[10, 10, 20, 20], confidence=0.9, model_role="general_ball_detector"),
+            dict(bbox=[11, 10, 21, 20], confidence=0.8, model_role="ball_detector"),
+            dict(bbox=[30, 30, 40, 40], confidence=0.7, model_role="general_ball_detector")]
+    kept = merge_ball_candidates(rows)
+    assert kept == [rows[0], rows[2]] and kept[0]["also_detected_by"] == {"ball_detector": 0.8} and "also_detected_by" not in kept[1]
 
 
 def test_metrics_penalize_duplicates_misses_and_empty_frame_false_alarms():

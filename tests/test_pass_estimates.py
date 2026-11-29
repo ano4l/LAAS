@@ -90,3 +90,27 @@ def test_without_a_pitch_calibration_nothing_is_estimated_and_a_confirmed_stoppa
     assert out['sequences']['passes']['status'] == 'not_run' and out['sequences']['passes']['passes'] == []
     stopped = run(played(people), context=dict(revision=1, dead_ball_intervals=[[.8, 1.2]]))['sequences']['passes']
     assert stopped['passes'] == [] and stopped['diagnostics']['rejected'] == dict(confirmed_stoppage=1)
+
+
+
+def struck_back(receiver_x):
+    """Per-frame records as sequences.py builds them, with no touch found by the image rule: the ball rests at T1 (10 m),
+    travels to 39.5 m at 20 m/s, and is sent straight back at 20 m/s without resting."""
+    from workers.video.pass_estimates import estimate_passes
+    xs = [105]*5 + [105 + 290*(i+1)/15 for i in range(15)] + [395 - 290*(i+1)/15 for i in range(8)]
+    kits = dict(T1='kit-A', T2='kit-B')
+    people = [dict(track=track, scene=0, confidence=.9, x=x, y=200) for track, x in (('T1', 100), ('T2', receiver_x))]
+    evidence = [dict(frame=i, time=i/10, ball=dict(x=x, y=200, scene=0), players=people) for i, x in enumerate(xs)]
+    return estimate_passes(evidence, [], lambda p: (kits[p['track']], kits[p['track']]), dict(duration_seconds=len(xs)/10),
+                           pitch={i: RECORD for i in range(len(xs))})
+
+
+def test_a_ball_sent_straight_back_by_the_player_it_reaches_was_received_first_time():
+    passes = struck_back(400)
+    # The ball T2 sent back is not seen to reach anyone, so it is listed as played long, not as a second pass.
+    assert passes['counts'] == dict(completed=0, not_completed=1, outcome_not_seen=1)
+    row = passes['passes'][0]
+    assert (row['from_track'], row['to_track'], row['receiver_basis']) == ('T1', 'T2', 'first_time_touch')
+    assert passes['played_long'][0]['from_track'] == 'T2'
+    # With nobody where the ball turns, it is a rebound, and no pass.
+    assert struck_back(430)['passes'] == []

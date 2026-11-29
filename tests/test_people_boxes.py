@@ -59,11 +59,13 @@ def test_the_pipeline_takes_people_from_the_person_detector_and_roles_from_the_f
 
     class Model:
         def __init__(self, path, *args):
-            self.general = "person" in str(path)
-            self.names = {0: "person", 32: "sports ball"} if self.general else {0: "ball", 1: "player", 2: "referee"}
+            self.general, self.trained = "person" in str(path), "trained" in str(path)
+            self.names = {0: "person", 32: "sports ball"} if self.general else {0: "ball"} if self.trained else {0: "ball", 1: "player", 2: "referee"}
 
         def predict(self, frame, classes=None, **kwargs):
-            if self.general:   # whole people, as a general detector gives them
+            if self.trained:   # a ball-only detector: its own ball, somewhere the football weights have none
+                data = [[150, 150, 156, 156, .7, 0]]
+            elif self.general:   # whole people, as a general detector gives them
                 data = [[100, 40, 140, 200, .9, 0], [198, 58, 238, 192, .8, 0], [250, 100, 256, 106, .6, 32], [20, 20, 26, 26, .05, 32]]
             else:              # the football weights box one player in two pieces, and the referee whole
                 data = [[100, 40, 140, 115, .7, 1], [100, 125, 140, 200, .6, 1], [200, 60, 236, 190, .9, 2], [50, 50, 54, 54, .5, 0]]
@@ -85,6 +87,11 @@ def test_the_pipeline_takes_people_from_the_person_detector_and_roles_from_the_f
     # Without a person detector the football weights' own boxes are used, as before.
     plain = FootballDetector(tmp_path / "football.pt", device="cpu", image_size=640, ball_confidence=.1, object_confidence=.45, sample_fps=25)
     assert len([r for r in plain.detect(frame) if r["object_type"] != "ball"]) == 3
+    # A trained ball detector adds its boxes; the football weights' ball stays a candidate beside them.
+    both = FootballDetector(tmp_path / "football.pt", device="cpu", image_size=640, ball_confidence=.1, object_confidence=.45, sample_fps=25,
+                            person_weights=tmp_path / "person.pt", ball_weights=tmp_path / "trained.pt")
+    assert sorted((r["bbox"], r["model_role"]) for r in both.detect(frame) if r["object_type"] == "ball") == [
+        ([50, 50, 54, 54], "object_detector"), ([150, 150, 156, 156], "ball_detector")]
 
 
 def test_each_track_gets_one_role_from_all_its_frames():

@@ -20,7 +20,7 @@ import numpy as np
 from workers.video.camera_motion import CameraMotion
 
 BALLS = {"ball", "sports ball"}
-VERSION = "ball-path-2"
+VERSION = "ball-path-3"
 
 
 @dataclass(frozen=True)
@@ -59,6 +59,10 @@ class PathSettings:
     spot_min_seconds: float = 1.5
     spot_player_m: float = 2.0           # a player this close is standing over it
     spot_unattended_share: float = 0.7   # of its frames with nobody that close
+    # With a detector trained on footballs (model_role "ball_detector") in the clip, a box that it did not
+    # also find is mostly a boot, a glove or an advert shape, so such a box costs this much more to select.
+    # On the labelled development clips 0.4 to 0.7 score alike (docs/testing/BALL_MODEL_2026-11-28.md).
+    other_detector_cost: float = 0.5
 
 
 def _centre(box):
@@ -223,6 +227,9 @@ def select_ball_path(rows, metadata, settings=PathSettings(), camera=None, pitch
     confidence = np.array([r["confidence"] for r in nodes])
     emit = confidence - settings.base_cost - settings.outside_field_cost * np.array(
         [r.get("field_plausibility") == "outside_ground_region" for r in nodes])
+    trained = np.array([r.get("model_role") == "ball_detector" or "ball_detector" in (r.get("also_detected_by") or {}) for r in nodes])
+    if trained.any():
+        emit = emit - settings.other_detector_cost * ~trained
 
     # Segments without a confident anchor are removed from the pool and the path is
     # recomputed, so a real ball they were hiding can be picked up instead.

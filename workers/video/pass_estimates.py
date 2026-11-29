@@ -4,7 +4,8 @@ A pass is counted when one player had the ball, the ball was seen travelling, an
 then had it. Reaching a team-mate is "completed"; reaching the other kit group is "not completed".
 A player "has" the ball while it stays beside them (a spell): it is close and slow enough to be at
 their feet, and either moves with them, changes course at them, or matches a controlled touch
-found in sequences.py.
+found in sequences.py. A ball that arrives fast, turns sharply right at a player and leaves fast
+is a first-time touch, and counts as that player having it for that moment.
 
 This is a rule over tracked positions, not a trained event model, and it has not been checked
 against labelled passes. It needs a pitch calibration, because the camera's own movement has to be
@@ -29,6 +30,7 @@ SPELL_MIN_SECONDS = .3
 STEADY_M = 1.  # the ball's place relative to the player moves less than this while it is with them
 TURN_DEGREES = 30.
 TURN_SPEED_RATIO = .5
+FIRST_TIME_DEGREES = 60.  # a ball that arrives fast, turns this much at a player and leaves fast was played first time
 CARRY_GAP_SECONDS = 3.  # one player's spells this close together are one carry
 MAX_PASS_SECONDS = 6.
 MIN_PASS_M = 4.  # between the passer and the receiver. Closer than this is a tackle or a duel, listed elsewhere
@@ -44,7 +46,7 @@ LONG_WINDOW_SECONDS = 1.5
 LIMITATIONS = [
     "Rules over tracked positions on an estimated pitch map, not a trained event model. Not checked against labelled passes.",
     "A pass is counted only when the model saw both players with the ball and the ball travelling between them. Passes while the ball was not detected are missing, so the counts are low.",
-    "A header or first-time touch between two players is usually not seen, so a pass can be credited to the wrong passer or receiver.",
+    "A header, or a first-time touch that does not turn the ball sharply, is usually not seen, so a pass can be credited to the wrong passer or receiver.",
     "Not completed means the next player seen with the ball was in the other kit group. A clearance, a blocked cross and a loose ball look the same as a misplaced pass.",
     "Teams are the model's kit-colour groups. When two players cross and the tracker swaps them, a pass is given to the wrong team.",
 ]
@@ -142,6 +144,28 @@ def _spells(samples, anchors):
         placed = [by_index[i] for i in sorted(indices) if i in by_index and owner in by_index[i]["players"]]
         if placed and not any(sp["track"] == owner and sp["samples"][0]["index"] <= placed[-1]["index"] and sp["samples"][-1]["index"] >= placed[0]["index"] for sp in spells):
             spells.append(dict(track=owner, samples=placed, basis="controlled_touch"))
+    # A first-time touch: the ball is never slow beside the player, so no spell above covers it.
+    covered = lambda s: any(sp["samples"][0]["time"] - 1e-9 <= s["time"] <= sp["samples"][-1]["time"] + 1e-9 for sp in spells)
+    struck = {}
+    for s in samples:
+        ranked = sorted(s["players"].items(), key=lambda item: item[1]["distance"])
+        if not ranked or ranked[0][1]["distance"] > CLOSE_M or covered(s):
+            continue
+        track, near = ranked[0]
+        rival = next((p for _, p in ranked[1:] if not (near["team"] and p["team"] == near["team"])), None)
+        if rival is not None and rival["distance"] - near["distance"] < MARGIN_M:
+            continue
+        before, after = _mean_velocity(samples, s["time"] - .3, s["time"]), _mean_velocity(samples, s["time"], s["time"] + .3)
+        if before is None or after is None or min(np.linalg.norm(before), np.linalg.norm(after)) < FLIGHT_SPEED:
+            continue
+        if float(before @ after) / (np.linalg.norm(before) * np.linalg.norm(after)) >= math.cos(math.radians(FIRST_TIME_DEGREES)):
+            continue
+        last = struck.get(track)
+        if last and s["time"] - last[-1]["time"] <= SPELL_GAP_SECONDS and s["scene"] == last[-1]["scene"]:
+            last.append(s)
+        else:
+            struck[track] = run = [s]
+            spells.append(dict(track=track, samples=run, basis="first_time_touch"))
     spells.sort(key=lambda sp: sp["samples"][0]["time"])
     merged = []
     for sp in spells:

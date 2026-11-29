@@ -95,3 +95,23 @@ def test_a_ball_on_the_centre_spot_with_a_player_over_it_and_a_ball_rolling_acro
     assert summary["painted_spot_candidates_rejected"] == 0 and summary["selected"] == 60
     rolling = [ball(f, 880 + 4 * f, 340, .8) for f in range(30)]   # 10 m/s straight over the penalty spot
     assert select_ball_path(rolling, META, pitch=PITCH)["painted_spot_candidates_rejected"] == 0
+
+
+def test_with_a_trained_ball_detector_a_box_it_did_not_find_costs_more():
+    # A confident box from the general detector alone, and a weaker one the trained detector found, in the same frames.
+    def rows(general_role="general_ball_detector"):
+        return [row for f in range(10) for row in (ball(f, 900, 300, .6, model_role=general_role),
+                                                   ball(f, 100 + 5 * f, 500, .45, model_role="ball_detector"))]
+    both = rows()
+    select_ball_path(both, META)
+    assert {x for _, x in selected(both)} == {100 + 5 * f for f in range(10)}
+    # A box both detectors found keeps its standing, whichever of them was the more confident.
+    agreed = rows()
+    for row in agreed:
+        if row["model_role"] == "general_ball_detector":
+            row["also_detected_by"] = {"ball_detector": .4}
+    select_ball_path(agreed, META)
+    assert {x for _, x in selected(agreed)} == {900}
+    # Without a trained detector in the clip nothing is charged.
+    plain = [ball(f, 900, 300, .6, model_role="general_ball_detector") for f in range(10)]
+    assert select_ball_path(plain, META)["selected"] == 10

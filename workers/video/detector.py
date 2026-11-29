@@ -57,10 +57,13 @@ class FootballDetector:
 
     def detect(self,frame):
         self.frame_number+=1
-        classes=self.person_ids if self.ball_model else self.person_ids+self.ball_ids
-        result=self.predict(self.model,frame,classes,min(.1,self.ball_confidence,self.object_confidence))
+        # The football weights' ball boxes stay candidates beside a trained ball detector's: on footage like theirs they
+        # see balls it misses (a goalkeeper holding one, docs/testing/BALL_MODEL_2026-11-28.md). The path charges them extra.
+        result=self.predict(self.model,frame,self.person_ids+self.ball_ids,min(.1,self.ball_confidence,self.object_confidence))
         rows=[self._row(box,result.names,None,'object_detector') for box in result.boxes
               if int(box.cls.item()) in self.person_ids]
+        football_balls=[self._row(box,result.names,None,'object_detector') for box in result.boxes
+                        if int(box.cls.item()) in self.ball_ids and float(box.conf.item())>=self.ball_confidence]
         if self.person_model:
             from workers.video.people_boxes import adopt_roles
             general=self.predict(self.person_model,frame,self.general_person_ids+self.general_ball_ids,min(.1,self.object_confidence,self.ball_confidence))
@@ -72,12 +75,12 @@ class FootballDetector:
             self.quality_counts['general_people']+=len(people)
             self.quality_counts['roles_from_football_model']+=sum(row['object_type']!=self.default_role for row in people)
             rows=people+general_balls
+        rows+=football_balls
         if self.ball_model:
             ids=[k for k,n in self.ball_model.names.items() if str(n).lower() in BALL_CLASSES]
             result=self.predict(self.ball_model,frame,ids,self.ball_confidence)
-        for box in result.boxes:
-            if str(result.names[int(box.cls.item())]).lower() in BALL_CLASSES and float(box.conf.item())>=self.ball_confidence:
-                rows.append(self._row(box,result.names,None,'ball_detector' if self.ball_model else 'object_detector'))
+            rows+=[self._row(box,result.names,None,'ball_detector') for box in result.boxes
+                   if int(box.cls.item()) in ids and float(box.conf.item())>=self.ball_confidence]
         model=self.ball_model or self.model
         ids=[k for k,n in model.names.items() if str(n).lower() in BALL_CLASSES]
         if self.tile_size and ids:

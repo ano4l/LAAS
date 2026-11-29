@@ -10,8 +10,8 @@ from uuid import uuid4
 
 from workers.video.modal_policy import APP_NAME, VOLUME_NAME, ARTIFACTS, OPTIONAL_ARTIFACTS, validate_request, validate_video
 
-# The GPU function may run for 600 s after up to 180 s of start-up; a little slack on top for the queue.
-WAIT_SECONDS = 900
+# The GPU function may run for 1200 s after up to 180 s of start-up; a little slack on top for the queue.
+WAIT_SECONDS = 1500
 POLL_SECONDS = 5
 
 
