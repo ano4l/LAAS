@@ -71,3 +71,62 @@ def test_camera_motion_stabilises_pan_and_zoom_and_restarts_at_scene_cuts():
               for f in range(3) for k in range(5)]
     fallback = CameraMotion.from_people(people)
     assert fallback.source == "tracked_people_median" and np.allclose(fallback.stabilise(2, (60, 30)), (50, 30))
+
+
+# Ten image pixels to a metre, so the penalty spots are at (110, 340) and (940, 340) px and the centre spot at (525, 340).
+PITCH = {f: dict(status="calibrated", matrix=[[.1, 0, 0], [0, .1, 0], [0, 0, 1]]) for f in range(60)}
+
+
+def test_a_painted_penalty_spot_is_not_the_ball_even_when_it_is_detected_confidently():
+    spot = [ball(f, 942, 338, .8) for f in range(60)]
+    real = [ball(f, 300 + 12 * f, 600, .6) for f in range(60)]
+    rows = spot + real
+    assert select_ball_path(rows, META)["selected"] == 60 and all(r["ball_selected"] for r in spot)   # without a pitch map the spot wins
+    summary = select_ball_path(rows, META, pitch=PITCH)
+    assert summary["painted_spot_candidates_rejected"] == 60 and summary["selected"] == 60
+    assert all(not r["ball_selected"] and r["ball_rejected"] == "painted_spot" for r in spot) and all(r["ball_selected"] for r in real)
+
+
+def test_a_ball_on_the_centre_spot_with_a_player_over_it_and_a_ball_rolling_across_a_spot_are_kept():
+    kick_off = [ball(f, 525, 340, .8) for f in range(60)]
+    taker = [dict(frame_idx=f, object_type="player", track_id="T1", bbox=[525, 285, 545, 345], confidence=.9) for f in range(60)]
+    rows = kick_off + taker
+    summary = select_ball_path(rows, META, pitch=PITCH)
+    assert summary["painted_spot_candidates_rejected"] == 0 and summary["selected"] == 60
+    rolling = [ball(f, 880 + 4 * f, 340, .8) for f in range(30)]   # 10 m/s straight over the penalty spot
+    assert select_ball_path(rolling, META, pitch=PITCH)["painted_spot_candidates_rejected"] == 0
+
+
+def test_with_a_trained_ball_detector_a_box_it_did_not_find_costs_more():
+    # A confident box from the general detector alone, and a weaker one the trained detector found, in the same frames.
+    def rows(general_role="general_ball_detector"):
+        return [row for f in range(10) for row in (ball(f, 900, 300, .6, model_role=general_role),
+                                                   ball(f, 100 + 5 * f, 500, .45, model_role="ball_detector"))]
+    both = rows()
+    select_ball_path(both, META)
+    assert {x for _, x in selected(both)} == {100 + 5 * f for f in range(10)}
+    # A box both detectors found keeps its standing, whichever of them was the more confident.
+    agreed = rows()
+    for row in agreed:
+        if row["model_role"] == "general_ball_detector":
+            row["also_detected_by"] = {"ball_detector": .4}
+    select_ball_path(agreed, META)
+    assert {x for _, x in selected(agreed)} == {900}
+    # Without a trained detector in the clip nothing is charged.
+    plain = [ball(f, 900, 300, .6, model_role="general_ball_detector") for f in range(10)]
+    assert select_ball_path(plain, META)["selected"] == 10
+
+
+def test_a_round_thing_on_the_head_of_a_running_player_is_not_the_ball_but_a_ball_held_overhead_for_a_throw_in_is():
+    def scene(step):
+        """One player, moving `step` px a frame among four who stand still, with a ball-sized box on their head."""
+        person = lambda f, track, x: dict(frame_idx=f, object_type="player", track_id=track, bbox=[x, 400, x + 40, 500], confidence=.9)
+        return ([row for f in range(50) for row in (person(f, "T1", 200 + step * f), ball(f, 220 + step * f, 406, .7))]
+                + [person(f, f"S{k}", 300 * k) for f in range(50) for k in range(1, 5)])
+
+    running = scene(8)   # four box heights in two seconds
+    summary = select_ball_path(running, META)
+    assert summary["worn_on_head_candidates_rejected"] == 50 and summary["selected"] == 0
+    assert all(r["ball_rejected"] == "worn_on_head" for r in running if r["object_type"] == "ball")
+    summary = select_ball_path(scene(0), META)   # the thrower stands at the line
+    assert summary["worn_on_head_candidates_rejected"] == 0 and summary["selected"] == 50
