@@ -115,10 +115,20 @@ Looking at the held-out clips for both the chosen setting and the jump cost mean
 - **The 39 m pass at 12.0 s is not found in the hosted setup,** with or without the ball model: one of its two players has no kit group there. It is listed as a ball played long.
 - **Hosted runs used:** two of the day's five and the month's twenty (November now 5 of 20).
 
+## Headgear is not the ball (2026-11-30)
+
+Deployed to the hosted worker and the web API on 2026-11-30 (hosted run `db4a3266f930493d823219d3ea5be134`: `ball-path-4`, the same six passes; November is now at 6 of 20 hosted runs). Looking at the footage of SNGS-138, the object the trained detector follows for most of the clip is a player's white head bandage. A second one, for about 100 frames, is a spare ball lying against the advertising boards.
+
+- **Rule** (`workers/video/ball_path.py`, `ball-path-4`). A candidate that stays in the top fifth of one tracked person's box for a second or more, while that person moves 2.5 of their own box heights or more, is dropped as `worn_on_head`. A ball held overhead for a throw-in sits in the same place on the thrower (SNGS-150 has two, 109 and 137 frames long), but the thrower moves less than one box height; the heads that were followed moved 2.1 to 8.2.
+- **Labelled clips, all 13 processed again:** held-out 70.4% right and 10.1% wrong (66.5% and 20.4% before), 53.9% right at a player (50.0%), 75.1% in the open (71.2%). Development is unchanged at 76.1% right and 5.1% wrong. SNGS-138 goes from 302 right and 338 wrong to 383 and 121.
+- **The rule was written from a held-out clip.** SNGS-138 is where the bandage is, so the held-out figure is no longer an unseen test of this rule. The development clips, where it changes almost nothing, only show that it does no harm.
+- **Demo clip:** unchanged (689 of 750 frames, the same six passes).
+- **Not fixed.** The spare ball by the boards: those frames have no pitch calibration and the camera-motion estimate drifts there, so it cannot be shown to be lying still. Heads of players who stand still are not told from a throw-in and are kept.
+
 ## Not done
 
 - **Windows bundle and CPU fallback.** The Windows bundle does not load the new weights, and no ONNX export has been made.
-- **Things the trained detector takes for a ball.** An assistant referee's flag on the demo clip, and whatever it follows on SNGS-138. The fix is in training (more footage, such objects as counter-examples), not in the path.
+- **Things the trained detector takes for a ball.** An assistant referee's flag on the demo clip, and heads and a spare ball on SNGS-138. Headgear on a moving player is now dropped by the path; the rest needs training (more footage, such objects as counter-examples).
 - **The first-time-touch rule is checked on one clip.** One real pass on the demo clip and a synthetic test. Labelled passes do not exist here to score it against.
 - **Extra pass.** The ball model is a second full-frame pass (about 25 ms a frame on the test GPUs), and the secondary ball search still runs when no confident ball is found.
 - **Broadcast only.** The training and scoring footage is main-camera broadcast. Nothing here says how the model does on fixed wide-angle footage.

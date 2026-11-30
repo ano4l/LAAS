@@ -115,3 +115,18 @@ def test_with_a_trained_ball_detector_a_box_it_did_not_find_costs_more():
     # Without a trained detector in the clip nothing is charged.
     plain = [ball(f, 900, 300, .6, model_role="general_ball_detector") for f in range(10)]
     assert select_ball_path(plain, META)["selected"] == 10
+
+
+def test_a_round_thing_on_the_head_of_a_running_player_is_not_the_ball_but_a_ball_held_overhead_for_a_throw_in_is():
+    def scene(step):
+        """One player, moving `step` px a frame among four who stand still, with a ball-sized box on their head."""
+        person = lambda f, track, x: dict(frame_idx=f, object_type="player", track_id=track, bbox=[x, 400, x + 40, 500], confidence=.9)
+        return ([row for f in range(50) for row in (person(f, "T1", 200 + step * f), ball(f, 220 + step * f, 406, .7))]
+                + [person(f, f"S{k}", 300 * k) for f in range(50) for k in range(1, 5)])
+
+    running = scene(8)   # four box heights in two seconds
+    summary = select_ball_path(running, META)
+    assert summary["worn_on_head_candidates_rejected"] == 50 and summary["selected"] == 0
+    assert all(r["ball_rejected"] == "worn_on_head" for r in running if r["object_type"] == "ball")
+    summary = select_ball_path(scene(0), META)   # the thrower stands at the line
+    assert summary["worn_on_head_candidates_rejected"] == 0 and summary["selected"] == 50

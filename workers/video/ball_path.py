@@ -20,7 +20,7 @@ import numpy as np
 from workers.video.camera_motion import CameraMotion
 
 BALLS = {"ball", "sports ball"}
-VERSION = "ball-path-3"
+VERSION = "ball-path-4"
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,14 @@ class PathSettings:
     # also find is mostly a boot, a glove or an advert shape, so such a box costs this much more to select.
     # On the labelled development clips 0.4 to 0.7 score alike (docs/testing/BALL_MODEL_2026-11-28.md).
     other_detector_cost: float = 0.5
+    # A head bandage, a cap or a bald head is round and ball-sized. A candidate that stays at the top of one
+    # tracked person's box while that person covers ground is worn, not the ball. A ball held overhead for a
+    # throw-in sits in the same place on the thrower, but the thrower stays put, so travel is what tells them apart.
+    head_top_share: float = 0.2          # of the person's box height, from its top, where a head sits
+    head_gap_seconds: float = 1.0        # candidates on one person this close in time are one run
+    head_min_frames: int = 8
+    head_min_seconds: float = 1.0
+    head_travel_heights: float = 2.5     # the person moves this many of their own box heights during the run
 
 
 def _centre(box):
@@ -181,6 +189,37 @@ def _painted(nodes, rows, pitch, fps, settings):
     return painted
 
 
+def _worn(nodes, rows, camera, fps, settings):
+    """Which ball candidates ride on a moving person's head (see PathSettings)."""
+    worn = np.zeros(len(nodes), bool)
+    people = defaultdict(list)
+    for row in rows:
+        if row["object_type"] in PEOPLE and row.get("bbox") and row.get("track_id") is not None:
+            people[row["frame_idx"]].append(row)
+    riders = defaultdict(list)   # track -> [(frame, node index, stabilised foot point, box height)]
+    for index, node in enumerate(nodes):
+        x, y = _centre(node["bbox"])
+        for person in people[node["frame_idx"]]:
+            left, top, right, bottom = person["bbox"]
+            height = bottom - top
+            if height > 30 and left - 2 <= x <= right + 2 and top - .08 * height <= y <= top + settings.head_top_share * height:
+                foot = camera.stabilise(node["frame_idx"], ((left + right) / 2, bottom))
+                riders[person["track_id"]].append((node["frame_idx"], index, np.asarray(foot, float), height))
+    for seen in riders.values():
+        runs = [[seen[0]]]
+        for item in seen[1:]:
+            if item[0] - runs[-1][-1][0] > settings.head_gap_seconds * fps:
+                runs.append([])
+            runs[-1].append(item)
+        for run in runs:
+            if len(run) < settings.head_min_frames or (run[-1][0] - run[0][0]) / fps < settings.head_min_seconds:
+                continue
+            feet = np.array([item[2] for item in run])
+            if np.linalg.norm(feet.max(0) - feet.min(0)) >= settings.head_travel_heights * float(np.median([item[3] for item in run])):
+                worn[[item[1] for item in run]] = True
+    return worn
+
+
 def _segments(chain):
     segments = []
     for index, continued in chain:
@@ -219,7 +258,7 @@ def select_ball_path(rows, metadata, settings=PathSettings(), camera=None, pitch
                                 "A wrong candidate that moves plausibly near a confident detection can still be selected."])
     if not nodes:
         return dict(summary, selected=0, segments=0, unanchored_candidates_rejected=0, static_candidates_rejected=0,
-                    painted_spot_candidates_rejected=0, weak_candidates_not_bridged=0)
+                    painted_spot_candidates_rejected=0, worn_on_head_candidates_rejected=0, weak_candidates_not_bridged=0)
     frames = np.array([r["frame_idx"] for r in nodes])
     # Positions with camera motion removed, as a share of the image diagonal.
     points = np.array([camera.stabilise(r["frame_idx"], _centre(r["bbox"])) / diagonal for r in nodes])
@@ -240,6 +279,11 @@ def select_ball_path(rows, metadata, settings=PathSettings(), camera=None, pitch
         nodes[index]["ball_rejected"] = "painted_spot"
     painted_rejected = int((painted & active).sum())
     active &= ~painted
+    worn = _worn(nodes, rows, camera, fps, settings)
+    for index in np.flatnonzero(worn):
+        nodes[index]["ball_rejected"] = "worn_on_head"
+    worn_rejected = int((worn & active).sum())
+    active &= ~worn
     while True:
         segments = _segments(_best_chain(frames, points, scenes, emit, active, fps, settings))
         weak = [s for s in segments if confidence[s].max() < settings.anchor_confidence]
@@ -263,5 +307,6 @@ def select_ball_path(rows, metadata, settings=PathSettings(), camera=None, pitch
             nodes[index]["ball_path_support"] = "confident" if confidence[index] >= settings.anchor_confidence else "weak_between_confident"
     return dict(summary, selected=sum(1 for r in nodes if r["ball_selected"]), segments=len(segments),
                 weak_candidates_not_bridged=unbridged,
-                unanchored_candidates_rejected=int((~active).sum()) - static_rejected - painted_rejected,
-                static_candidates_rejected=static_rejected, painted_spot_candidates_rejected=painted_rejected, camera_motion=camera.source)
+                unanchored_candidates_rejected=int((~active).sum()) - static_rejected - painted_rejected - worn_rejected,
+                static_candidates_rejected=static_rejected, painted_spot_candidates_rejected=painted_rejected,
+                worn_on_head_candidates_rejected=worn_rejected, camera_motion=camera.source)
